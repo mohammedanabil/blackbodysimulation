@@ -3,12 +3,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
-TEST_CASE("Exporter writes spectrum data to a CSV file", "[export]")
+TEST_CASE("Exporter writes spectrum data to a CSV file with unified exitance headers", "[export]")
 {
     Spectrum spectrum{
         5778.0,
@@ -20,7 +21,7 @@ TEST_CASE("Exporter writes spectrum data to a CSV file", "[export]")
 
     const std::filesystem::path outputPath =
         std::filesystem::temp_directory_path() /
-        "blackbody_phase2_export_test.csv";
+        "blackbody_v15_export_test.csv";
 
     std::filesystem::remove(outputPath);
     Exporter::toCSV(spectrum, outputPath);
@@ -32,11 +33,12 @@ TEST_CASE("Exporter writes spectrum data to a CSV file", "[export]")
 
     std::string header;
     std::getline(input, header);
-    REQUIRE(header == "wavelength_meters,intensity_si_per_spectrum");
+    REQUIRE(header == "Wavelength (m),Wavelength (nm),Temperature (K),Spectral Exitance (W/m³)");
 
     std::string firstRow;
     std::getline(input, firstRow);
     REQUIRE_FALSE(firstRow.empty());
+    REQUIRE(std::count(firstRow.begin(), firstRow.end(), ',') == 3);
 
     input.close();
     std::filesystem::remove(outputPath);
@@ -46,7 +48,7 @@ TEST_CASE("Exporter writes a PNG file", "[export]")
 {
     const std::filesystem::path outputPath =
         std::filesystem::temp_directory_path() /
-        "blackbody_phase5_export_test.png";
+        "blackbody_v15_export_test.png";
     const std::vector<unsigned char> pixels(
         2 * 2 * 4,
         255);

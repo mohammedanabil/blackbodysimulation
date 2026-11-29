@@ -10,9 +10,9 @@ void Exporter::toCSV(
     const Spectrum& spectrum,
     const std::filesystem::path& outputPath)
 {
-    if (spectrum.wavelengths.size() != spectrum.intensities.size()) {
+    if (spectrum.wavelengths.size() != spectrum.exitances.size()) {
         throw std::invalid_argument(
-            "Spectrum wavelength and intensity vectors must have equal sizes");
+            "Spectrum wavelength and exitance vectors must have equal sizes");
     }
 
     if (outputPath.empty()) {
@@ -32,10 +32,12 @@ void Exporter::toCSV(
 
     output.exceptions(std::ios::failbit | std::ios::badbit);
     output << std::scientific << std::setprecision(17);
-    output << "wavelength_meters,intensity_si_per_spectrum\n";
+    output << "Wavelength (m),Wavelength (nm),Temperature (K),Spectral Exitance (W/m³)\n";
     for (std::size_t index = 0; index < spectrum.wavelengths.size(); ++index) {
         output << spectrum.wavelengths[index] << ','
-               << spectrum.intensities[index] << '\n';
+               << spectrum.wavelengths[index] * 1.0e9 << ','
+               << spectrum.temperatureKelvin << ','
+               << spectrum.exitances[index] << '\n';
     }
 
     output.close();

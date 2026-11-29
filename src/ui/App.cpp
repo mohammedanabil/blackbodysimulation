@@ -3,12 +3,13 @@
 #include "ControlPanel.h"
 #include "PlotPanel.h"
 #include "ColorSwatch.h"
+#include "SpectralHelpers.h"
 
 #include "core/ColorConverter.h"
-#include "data/Exporter.h"
 #include "core/PlanckModel.h"
 #include "core/Spectrum.h"
 #include "core/TemperatureEstimator.h"
+#include "data/Exporter.h"
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
@@ -17,9 +18,11 @@
 #include <backends/imgui_impl_opengl3.h>
 #include <implot.h>
 
-#include <iostream>
 #include <filesystem>
+#include <iostream>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -29,16 +32,46 @@ void framebufferSizeCallback(GLFWwindow*, int width, int height)
     glViewport(0, 0, width, height);
 }
 
-Spectrum generateRayleighJeans(const Spectrum& spectrum)
+std::filesystem::path resolveCieTablePath()
+{
+    const std::filesystem::path primary(BLACKBODY_CIE_TABLE);
+    if (std::filesystem::exists(primary)) {
+        return primary;
+    }
+    return std::filesystem::path(BLACKBODY_CIE_TABLE_FALLBACK);
+}
+
+Spectrum generateApproximation(
+    const Spectrum& spectrum,
+    double (*modelFn)(double, double))
 {
     Spectrum approximation = spectrum;
-    approximation.intensities.clear();
-    approximation.intensities.reserve(spectrum.wavelengths.size());
+    approximation.exitances.clear();
+    approximation.exitances.reserve(spectrum.wavelengths.size());
     for (double wavelength : spectrum.wavelengths) {
-        approximation.intensities.push_back(
-            PlanckModel::rayleighJeans(wavelength, spectrum.temperatureKelvin));
+        approximation.exitances.push_back(
+            modelFn(wavelength, spectrum.temperatureKelvin));
     }
     return approximation;
+}
+
+RGB computeOpticalColor(
+    double temperatureKelvin,
+    const std::filesystem::path& cieTablePath)
+{
+    const Spectrum opticalBand = SpectrumGenerator::generate(
+        temperatureKelvin,
+        380.0e-9,
+        780.0e-9,
+        401);
+    return ColorConverter::spectrumToRGB(opticalBand, cieTablePath);
+}
+
+void updateActiveWienPeak(AppState& state)
+{
+    const double peakMeters = PlanckModel::wienPeak(state.temperature);
+    state.activePeakWavelengthNm = peakMeters * 1.0e9;
+    state.activePeakExitance = PlanckModel::planck(peakMeters, state.temperature);
 }
 
 } // namespace
@@ -62,7 +95,7 @@ App::App()
     window_ = glfwCreateWindow(
         1280,
         720,
-        "Blackbody Simulation V1.0",
+        "Blackbody Simulation V1.5 - Seminar Prototype",
         nullptr,
         nullptr);
     if (window_ == nullptr) {
@@ -105,37 +138,45 @@ App::~App()
 void App::run()
 {
     AppState state;
+    const std::filesystem::path cieTablePath = resolveCieTablePath();
+
     Spectrum spectrum = SpectrumGenerator::generate(
         state.temperature,
-        100.0e-9,
-        3000.0e-9,
-        1200);
+        state.minWavelengthNm * 1.0e-9,
+        state.maxWavelengthNm * 1.0e-9,
+        static_cast<std::size_t>(state.wavelengthSamples));
+    updateActiveWienPeak(state);
+
     double lastTemperature = state.temperature;
+    double lastMinWavelength = state.minWavelengthNm;
+    double lastMaxWavelength = state.maxWavelengthNm;
+
     Spectrum rayleighJeans;
     bool rayleighJeansValid = false;
-    const RGB blackbodyColor =
-        ColorConverter::spectrumToRGB(spectrum, BLACKBODY_CIE_TABLE);
-    RGB currentColor =
-        ColorConverter::spectrumToRGB(spectrum, BLACKBODY_CIE_TABLE);
+    Spectrum wienApproximation;
+    bool wienValid = false;
+
+    RGB currentColor = computeOpticalColor(state.temperature, cieTablePath);
+    std::string exportMessage;
+    double lastFrameTime = glfwGetTime();
 
     while (!glfwWindowShouldClose(window_)) {
         glfwPollEvents();
 
-        if (state.temperature != lastTemperature) {
-            spectrum = SpectrumGenerator::generate(
-                state.temperature,
-                100.0e-9,
-                3000.0e-9,
-                1200);
-            lastTemperature = state.temperature;
-            currentColor =
-                ColorConverter::spectrumToRGB(spectrum, BLACKBODY_CIE_TABLE);
-        }
-        if (state.showRJ) {
-            rayleighJeans = generateRayleighJeans(spectrum);
-            rayleighJeansValid = true;
-        } else {
-            rayleighJeansValid = false;
+        const double currentFrameTime = glfwGetTime();
+        const double deltaTime = currentFrameTime - lastFrameTime;
+        lastFrameTime = currentFrameTime;
+
+        if (state.isAnimating) {
+            state.temperature +=
+                static_cast<double>(state.animDirection) * state.animationSpeed * deltaTime;
+            if (state.temperature >= state.animMaxT) {
+                state.temperature = state.animMaxT;
+                state.animDirection = -1;
+            } else if (state.temperature <= state.animMinT) {
+                state.temperature = state.animMinT;
+                state.animDirection = 1;
+            }
         }
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -143,6 +184,62 @@ void App::run()
         ImGui::NewFrame();
 
         const ControlPanel::Actions actions = ControlPanel::render(state);
+        if (actions.fitPlot) {
+            state.requestPlotFit = true;
+        }
+
+        if (actions.pinCurrentCurve) {
+            PinnedCurve pinned;
+            pinned.temperatureKelvin = state.temperature;
+            pinned.peakWavelengthNm = state.activePeakWavelengthNm;
+            pinned.peakExitance = state.activePeakExitance;
+            pinned.name = "T = " + SpectralHelpers::formatTemperature(state.temperature);
+            pinned.wavelengthsNm.reserve(spectrum.wavelengths.size());
+            for (double wavelength : spectrum.wavelengths) {
+                pinned.wavelengthsNm.push_back(wavelength * 1.0e9);
+            }
+            pinned.exitances = spectrum.exitances;
+            pinned.visible = true;
+            state.pinnedCurves.push_back(std::move(pinned));
+        }
+        if (actions.clearPinnedCurves) {
+            state.pinnedCurves.clear();
+        }
+
+        if (actions.wavelengthRangeChanged ||
+            state.temperature != lastTemperature ||
+            state.minWavelengthNm != lastMinWavelength ||
+            state.maxWavelengthNm != lastMaxWavelength) {
+            spectrum = SpectrumGenerator::generate(
+                state.temperature,
+                state.minWavelengthNm * 1.0e-9,
+                state.maxWavelengthNm * 1.0e-9,
+                static_cast<std::size_t>(state.wavelengthSamples));
+
+            if (state.temperature != lastTemperature) {
+                updateActiveWienPeak(state);
+                currentColor = computeOpticalColor(state.temperature, cieTablePath);
+            }
+
+            lastTemperature = state.temperature;
+            lastMinWavelength = state.minWavelengthNm;
+            lastMaxWavelength = state.maxWavelengthNm;
+        }
+
+        if (state.showRJ) {
+            rayleighJeans = generateApproximation(spectrum, PlanckModel::rayleighJeans);
+            rayleighJeansValid = true;
+        } else {
+            rayleighJeansValid = false;
+        }
+
+        if (state.showWien) {
+            wienApproximation = generateApproximation(spectrum, PlanckModel::wienApproximation);
+            wienValid = true;
+        } else {
+            wienValid = false;
+        }
+
         if (actions.estimateTemperature) {
             const TemperatureEstimate estimate =
                 TemperatureEstimator::planckFit(spectrum);
@@ -157,15 +254,35 @@ void App::run()
             }
         }
         if (actions.exportCSV) {
-            Exporter::toCSV(
-                spectrum,
-                std::filesystem::path("blackbody_spectrum.csv"));
+            try {
+                const std::filesystem::path outPath =
+                    std::filesystem::absolute("blackbody_spectrum.csv");
+                Exporter::toCSV(spectrum, outPath);
+                exportMessage = "Saved: " + outPath.string();
+            } catch (const std::exception& error) {
+                exportMessage = std::string("Export failed: ") + error.what();
+                std::cerr << exportMessage << '\n';
+            }
         }
+
         PlotPanel::render(
             spectrum,
             rayleighJeansValid ? &rayleighJeans : nullptr,
+            wienValid ? &wienApproximation : nullptr,
             state);
         ColorSwatch::render(currentColor);
+
+        if (!exportMessage.empty()) {
+            ImGui::Begin(
+                "Export",
+                nullptr,
+                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+            ImGui::TextUnformatted(exportMessage.c_str());
+            if (ImGui::Button("OK")) {
+                exportMessage.clear();
+            }
+            ImGui::End();
+        }
 
         ImGui::Render();
         int displayWidth = 0;
@@ -177,23 +294,27 @@ void App::run()
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
         if (actions.exportPNG) {
-            std::vector<unsigned char> pixels(
-                static_cast<std::size_t>(displayWidth) *
-                static_cast<std::size_t>(displayHeight) * 4);
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(
-                0,
-                0,
-                displayWidth,
-                displayHeight,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                pixels.data());
-            Exporter::toPNG(
-                std::filesystem::path("blackbody_plot.png"),
-                displayWidth,
-                displayHeight,
-                pixels);
+            try {
+                std::vector<unsigned char> pixels(
+                    static_cast<std::size_t>(displayWidth) *
+                    static_cast<std::size_t>(displayHeight) * 4);
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glReadPixels(
+                    0,
+                    0,
+                    displayWidth,
+                    displayHeight,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    pixels.data());
+                const std::filesystem::path outPath =
+                    std::filesystem::absolute("blackbody_plot.png");
+                Exporter::toPNG(outPath, displayWidth, displayHeight, pixels);
+                exportMessage = "Saved: " + outPath.string();
+            } catch (const std::exception& error) {
+                exportMessage = std::string("Export failed: ") + error.what();
+                std::cerr << exportMessage << '\n';
+            }
         }
 
         glfwSwapBuffers(window_);

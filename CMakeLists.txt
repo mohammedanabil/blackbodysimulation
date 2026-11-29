@@ -92,7 +92,7 @@ add_executable(blackbody_app
     src/ui/ColorSwatch.cpp
 )
 set_target_properties(blackbody_app PROPERTIES
-    OUTPUT_NAME "Blackbody Simulation V1.0"
+    OUTPUT_NAME "Blackbody Simulation V1.5"
 )
 target_link_libraries(blackbody_app PRIVATE
     blackbody_core
@@ -106,7 +106,8 @@ if(WIN32)
     target_link_libraries(blackbody_app PRIVATE opengl32)
 endif()
 target_compile_definitions(blackbody_app PRIVATE
-    BLACKBODY_CIE_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/data/cie_1931.csv"
+    BLACKBODY_CIE_TABLE="data/cie_1931.csv"
+    BLACKBODY_CIE_TABLE_FALLBACK="${CMAKE_CURRENT_SOURCE_DIR}/data/cie_1931.csv"
 )
 add_custom_command(TARGET blackbody_app POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
